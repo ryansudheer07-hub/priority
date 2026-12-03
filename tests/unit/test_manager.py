@@ -249,3 +249,48 @@ def test_units_locked_gives_the_units_sorted_by_id_while_holding_the_lock() -> N
 def test_units_locked_without_locks_still_gives_the_units() -> None:
     with manager(use_locks=False).units_locked() as units:
         assert [u.unit_id for u in units] == [1]
+
+
+# ------------------------------------------------------------ manual dispatch (M7)
+
+
+def test_dispatch_incident_sends_a_unit_to_the_chosen_incident() -> None:
+    m = manager()
+    m.report(incident(1, severity=5))
+    m.report(incident(2, severity=1))
+    result = m.dispatch_incident(2)  # not the most urgent one
+    assert result.incident.id == 2
+    assert result.unit.unit_id == 1
+    assert result.incident.status is IncidentStatus.DISPATCHED
+    assert m.queue_length() == 1
+
+
+def test_dispatch_incident_unknown_id_raises_not_found() -> None:
+    from core.exceptions import IncidentNotFoundError
+
+    m = manager()
+    m.report(incident(1))
+    with pytest.raises(IncidentNotFoundError):
+        m.dispatch_incident(99)
+    assert m.queue_length() == 1
+
+
+def test_dispatch_incident_without_a_unit_puts_it_back() -> None:
+    m = manager()
+    m.report(incident(1))
+    m.report(incident(2))
+    m.dispatch_next()  # the only unit is now busy
+    with pytest.raises(NoUnitAvailableError):
+        m.dispatch_incident(2)
+    assert m.queue_length() == 1
+
+
+def test_dispatch_incident_without_a_route_releases_the_unit() -> None:
+    router = FakeRouter()
+    router.unreachable.add(9)
+    m = manager(router=router, strategy=NaiveStrategy(lambda node: (12.9, 77.48)))
+    m.report(incident(1, node=9))
+    with pytest.raises(RouteNotFoundError):
+        m.dispatch_incident(1)
+    assert m.queue_length() == 1
+    assert m.units()[0].status is VehicleStatus.IDLE

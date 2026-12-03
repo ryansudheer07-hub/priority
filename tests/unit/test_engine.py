@@ -102,6 +102,7 @@ class FakeRecorder:
     manager: DispatchManager | None = None
     events: list[tuple[str, DispatchRecord]] = field(default_factory=list)
     lock_was_free: list[bool] = field(default_factory=list)
+    homecomings: list[tuple[int, int]] = field(default_factory=list)
 
     def _note(self, kind: str, record: DispatchRecord) -> None:
         self.events.append((kind, record))
@@ -116,6 +117,11 @@ class FakeRecorder:
 
     def completed(self, record: DispatchRecord) -> None:
         self._note("completed", record)
+
+    def returned_home(self, unit_id: int, node_id: int) -> None:
+        self.homecomings.append((unit_id, node_id))
+        if self.manager is not None:
+            self.lock_was_free.append(not self.manager._units_lock.locked())
 
 
 @dataclass
@@ -197,6 +203,7 @@ def test_one_incident_from_report_to_unit_back_home() -> None:
         incident_type=IncidentType.MEDICAL,
         severity=3,
         unit_id=1,
+        incident_node=4,
         reported_at=0.0,
         assigned_at=10.0,
         planned_drive_s=120.0,
@@ -364,6 +371,7 @@ def test_recorder_hears_each_step_with_the_units_lock_free() -> None:
     assert [kind for kind, _ in recorder.events] == ["dispatched", "arrived", "completed"]
     assert recorder.events[1][1].arrived_at == 130.0
     assert recorder.events[2][1].completed_at == 230.0
+    assert recorder.homecomings == [(1, HOME)]
     assert all(recorder.lock_was_free)
 
 
@@ -478,3 +486,61 @@ def test_clock_thread_drives_the_engine() -> None:
         clock.stop()
     assert clock.error is None
     assert w.engine.records()[0].arrived_at == 130.0
+
+
+# ------------------------------------------------------------ requests from other threads (M7)
+
+
+def test_reported_incident_is_counted_and_dispatched_next_tick() -> None:
+    w = world([])
+    w.engine.tick(TICK)
+    assert w.engine.report(medical(7, node=4, at=10.0)) == 7
+    assert w.engine.snapshot().reported == 0  # snapshots change only at ticks
+    w.engine.tick(TICK)
+    snap = w.engine.snapshot()
+    assert (snap.reported, snap.dispatched) == (1, 1)
+
+
+def test_manual_dispatch_sends_the_chosen_incident_now() -> None:
+    recorder = FakeRecorder()
+    units: list[Vehicle] = [
+        Ambulance(1, HOME, home_station_id=1, emergency_speed_factor=1.0),
+        Ambulance(2, HOME, home_station_id=1, emergency_speed_factor=1.0),
+    ]
+    w = world([], units=units, recorder=recorder)
+    w.engine.tick(TICK)
+    w.engine.report(medical(1, node=4, at=10.0))
+    record = w.engine.dispatch_incident(1)
+    assert (record.incident_id, record.unit_id, record.assigned_at) == (1, 1, 10.0)
+    assert recorder.events == [("dispatched", record)]
+    w.run_until(130.0)  # starts moving in the very next tick: 120 s drive
+    assert w.engine.records()[0].arrived_at == 130.0
+
+
+def test_manual_dispatch_of_an_unknown_incident_raises() -> None:
+    from core.exceptions import IncidentNotFoundError
+
+    w = world([])
+    with pytest.raises(IncidentNotFoundError):
+        w.engine.dispatch_incident(42)
+
+
+def test_manual_dispatch_waits_while_a_tick_runs() -> None:
+    """The engine lock keeps request threads out of a running tick."""
+    seen: list[bool] = []
+
+    class Spy(FakeRecorder):
+        def dispatched(self, record: DispatchRecord) -> None:
+            def try_lock() -> None:
+                got = w.engine._lock.acquire(blocking=False)
+                if got:
+                    w.engine._lock.release()
+                seen.append(got)
+
+            other = threading.Thread(target=try_lock)
+            other.start()
+            other.join()
+
+    w = world([medical(1, node=4)], recorder=Spy())
+    w.engine.tick(TICK)
+    assert seen == [False]

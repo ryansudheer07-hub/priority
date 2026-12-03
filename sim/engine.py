@@ -17,11 +17,16 @@ Tick order (each tick covers the interval ending at the new ``now``):
 
 Arrival times are measured at tick resolution (the end of the tick).
 
-Threads: ``tick`` runs only on the clock thread. Units are changed only while
-holding the manager's units lock (``DispatchManager.units_locked``); route
-searches and recorder calls (database I/O) happen with no lock held. The
-small ``_records_lock`` is a leaf lock: nothing else is locked inside it.
-Other threads may call ``snapshot``, ``records`` and ``response_times``.
+Threads: ``tick`` runs on the clock thread; ``report`` and ``dispatch_incident``
+are called by request threads. ``_lock`` (the engine lock) is held for a whole
+tick and for a manual dispatch, so the two never run at the same time and the
+engine's own tables (plans, service end times) need no other protection.
+Lock ordering: engine lock -> queue lock -> units lock; ``_records_lock`` is
+a leaf lock (nothing else is locked inside it).
+Units are changed only while holding the manager's units lock
+(``DispatchManager.units_locked``); route searches and recorder calls
+(database I/O) happen with no units lock held.
+Any thread may call ``snapshot``, ``records`` and ``response_times``.
 """
 
 from __future__ import annotations
@@ -37,7 +42,7 @@ import numpy as np
 
 from core.exceptions import NoUnitAvailableError, RouteNotFoundError
 from core.incident import Incident, IncidentStatus, IncidentType
-from core.manager import DispatchManager
+from core.manager import Assignment, DispatchManager
 from core.strategies import Router, TimedRoute
 from core.vehicles import EdgeLike, RouteLike, UnitType, Vehicle, VehicleStatus
 from sim.road_graph import RoadGraph
@@ -87,6 +92,7 @@ class DispatchRecord:
     incident_type: IncidentType
     severity: int
     unit_id: int
+    incident_node: int
     reported_at: float
     assigned_at: float
     planned_drive_s: float
@@ -112,6 +118,9 @@ class DispatchRecorder(Protocol):
 
     def completed(self, record: DispatchRecord) -> None:
         """Handle the unit finishing on scene."""
+
+    def returned_home(self, unit_id: int, node_id: int) -> None:
+        """Handle a unit back at its station and idle again."""
 
 
 @dataclass(frozen=True)
@@ -224,6 +233,7 @@ class SimulationEngine:
         self._scene_ends: dict[int, float] = {}  # unit id -> end of its service time
         self._records: dict[int, DispatchRecord] = {}  # incident id -> record
         self._records_lock = threading.Lock()
+        self._lock = threading.Lock()  # the engine lock: one tick or manual dispatch at a time
         self._snapshot = self._build_snapshot()
 
     # ---------------------------------------------------------------- reading
@@ -246,23 +256,55 @@ class SimulationEngine:
         """Return the response time of every incident reached so far."""
         return [r.response_time_s for r in self.records() if r.response_time_s is not None]
 
+    # ---------------------------------------------------------------- requests
+
+    def report(self, incident: Incident) -> int:
+        """Accept an incident reported by a dispatcher; it is dispatched at the next tick.
+
+        Does not take the engine lock: the manager's own locks make reporting
+        safe, so many dispatchers can report at once (producers).
+        """
+        incident_id = self._manager.report(incident)
+        with self._records_lock:
+            self._reported += 1
+        return incident_id
+
+    def dispatch_incident(self, incident_id: int) -> DispatchRecord:
+        """Send a unit to one chosen waiting incident now (manual dispatch).
+
+        Waits for a running tick to finish. Raises IncidentNotFoundError,
+        NoUnitAvailableError or RouteNotFoundError like the manager does.
+        """
+        with self._lock:
+            assignment = self._manager.dispatch_incident(incident_id)
+            record = self._record_assignment(assignment)
+        self._tell_recorder("dispatched", record)
+        return record
+
     # ---------------------------------------------------------------- tick
 
     def tick(self, dt_s: float) -> EngineSnapshot:
         """Advance the simulation by ``dt_s`` seconds and return the new snapshot."""
         if not (math.isfinite(dt_s) and dt_s >= 0.0):
             raise ValueError("dt_s must be zero or more seconds")
+        with self._lock:
+            return self._tick_locked(dt_s)
+
+    def _tick_locked(self, dt_s: float) -> EngineSnapshot:
+        """Run the body of ``tick``; the caller holds the engine lock."""
         now = self._now_s + dt_s
         self._traffic.update(now)  # 1
         self._now_s = now
         for incident in self._source.generate_until(now):  # 2
-            self._manager.report(incident)
-            self._reported += 1
+            self.report(incident)
         just_dispatched = self._dispatch_waiting()  # 3
-        events, home_trips, checks = self._move_units(dt_s, just_dispatched)  # 4
+        events, homecomings, home_trips, checks = self._move_units(dt_s, just_dispatched)  # 4
         self._plan_routes(home_trips, checks)  # 5
-        for kind, record in events:  # recorder I/O with no lock held
+        for kind, record in events:  # recorder I/O with no units lock held
             self._tell_recorder(kind, record)
+        for unit_id, node_id in homecomings:
+            if self._recorder is not None:
+                self._recorder.returned_home(unit_id, node_id)
         self._tick += 1
         self._snapshot = self._build_snapshot()  # 6: one assignment publishes it
         return self._snapshot
@@ -277,35 +319,48 @@ class SimulationEngine:
                 break  # the first incident waits; the manager put it back in front
             if assignment is None:
                 break
-            incident, unit, route = assignment.incident, assignment.unit, assignment.route
-            record = DispatchRecord(
-                incident_id=incident.id,
-                incident_type=incident.type,
-                severity=incident.severity,
-                unit_id=unit.unit_id,
-                reported_at=incident.reported_at,
-                assigned_at=self._now_s,
-                planned_drive_s=route.total_time_s * unit.speed_factor(),
-            )
-            with self._records_lock:
-                self._records[incident.id] = record
-            self._plans[unit.unit_id] = self._plan(route)
-            sent.add(unit.unit_id)
+            record = self._record_assignment(assignment)
+            sent.add(record.unit_id)
             self._tell_recorder("dispatched", record)
         return sent
 
+    def _record_assignment(self, assignment: Assignment) -> DispatchRecord:
+        """Store the record and route plan of a new dispatch; the caller holds the engine lock."""
+        incident, unit, route = assignment.incident, assignment.unit, assignment.route
+        record = DispatchRecord(
+            incident_id=incident.id,
+            incident_type=incident.type,
+            severity=incident.severity,
+            unit_id=unit.unit_id,
+            incident_node=incident.node_id,
+            reported_at=incident.reported_at,
+            assigned_at=self._now_s,
+            planned_drive_s=route.total_time_s * unit.speed_factor(),
+        )
+        with self._records_lock:
+            self._records[incident.id] = record
+        self._plans[unit.unit_id] = self._plan(route)
+        return record
+
     def _move_units(
         self, dt_s: float, skip: set[int]
-    ) -> tuple[list[tuple[str, DispatchRecord]], list[tuple[Vehicle, int, int]], list[_Check]]:
+    ) -> tuple[
+        list[tuple[str, DispatchRecord]],
+        list[tuple[int, int]],
+        list[tuple[Vehicle, int, int]],
+        list[_Check],
+    ]:
         """Drive, arrive and complete under the units lock; collect follow-up work."""
         events: list[tuple[str, DispatchRecord]] = []
+        homecomings: list[tuple[int, int]] = []
         home_trips: list[tuple[Vehicle, int, int]] = []
         checks: list[_Check] = []
         with self._manager.units_locked() as units:
             for unit in units:
                 if unit.unit_id in skip:
                     continue  # dispatched at the end of this tick: starts next tick
-                self._move_one(unit, dt_s, events)
+                if self._move_one(unit, dt_s, events):
+                    homecomings.append((unit.unit_id, unit.current_node))
                 if unit.status is VehicleStatus.RETURNING and unit.route is None:
                     home = self._station_nodes[unit.home_station_id]
                     home_trips.append((unit, unit.current_node, home))
@@ -313,32 +368,36 @@ class SimulationEngine:
                     check = self._slowdown_check(unit, unit.route)
                     if check is not None:
                         checks.append(check)
-        return events, home_trips, checks
+        return events, homecomings, home_trips, checks
 
     def _move_one(
         self, unit: Vehicle, dt_s: float, events: list[tuple[str, DispatchRecord]]
-    ) -> None:
-        """Move one unit and handle its arrival or the end of its service."""
-        # An EN_ROUTE unit without a route is being dispatched by another thread.
+    ) -> bool:
+        """Move one unit and handle its arrival or the end of its service.
+
+        Returns True if the unit got back home in this tick.
+        """
+        # An EN_ROUTE unit without a route is still being routed by the manager.
         if unit.status in _MOVING and unit.route is not None:
             if not unit.advance(dt_s, self._traffic):
-                return
+                return False
             self._plans.pop(unit.unit_id, None)
             if unit.status is VehicleStatus.RETURNING:
                 unit.arrive()  # home again: IDLE
-                return
+                return True
             incident = self._incident_of(unit)
             unit.arrive()
             self._scene_ends[unit.unit_id] = self._now_s + self._source.service_time_s(incident)
             events.append(("arrived", self._update_record(incident.id, arrived_at=self._now_s)))
         elif unit.status is VehicleStatus.ON_SCENE:
             if self._now_s < self._scene_ends[unit.unit_id]:
-                return
+                return False
             incident = self._incident_of(unit)
             unit.complete()
             incident.status = IncidentStatus.RESOLVED
             del self._scene_ends[unit.unit_id]
             events.append(("completed", self._update_record(incident.id, completed_at=self._now_s)))
+        return False
 
     def _slowdown_check(self, unit: Vehicle, route: RouteLike) -> _Check | None:
         """Return a check if the rest of ``route`` (the unit's route) got too slow."""

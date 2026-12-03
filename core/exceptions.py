@@ -14,6 +14,10 @@ class NoUnitAvailableError(DispatchError):
     """No idle unit can handle the incident right now."""
 
 
+class IncidentNotFoundError(DispatchError):
+    """No waiting incident has the requested id."""
+
+
 class InvalidIncidentError(DispatchError):
     """The incident has a missing, wrong or out-of-range value."""
 

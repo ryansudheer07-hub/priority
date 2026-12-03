@@ -202,3 +202,34 @@ def test_ageing_prevents_starvation() -> None:
     clock = FakeClock()
     policy = PriorityAgeingPolicy(clock, ageing_rate=0.002)
     assert serve_under_constant_high_load(policy, clock) == 34
+
+
+# ------------------------------------------------------------ remove one incident (M7)
+
+
+@each_policy
+def test_remove_takes_out_one_incident_and_keeps_the_order(
+    make_policy: Callable[[], SchedulingPolicy],
+) -> None:
+    policy = make_policy()
+    cases = [incident(3, 1.0), incident(5, 2.0), incident(1, 3.0), incident(4, 4.0)]
+    for case in cases:
+        policy.push(case)
+    reference = make_policy()
+    for case in cases:
+        if case is not cases[1]:
+            reference.push(case)
+    assert policy.remove(cases[1].id) is cases[1]
+    assert len(policy) == 3
+    assert [policy.pop() for _ in range(3)] == [reference.pop() for _ in range(3)]
+
+
+@each_policy
+def test_removing_an_unknown_incident_raises(make_policy: Callable[[], SchedulingPolicy]) -> None:
+    from core.exceptions import IncidentNotFoundError
+
+    policy = make_policy()
+    policy.push(incident(3, 1.0, incident_id=500))
+    with pytest.raises(IncidentNotFoundError, match="501"):
+        policy.remove(501)
+    assert len(policy) == 1

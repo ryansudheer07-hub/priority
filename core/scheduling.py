@@ -16,6 +16,7 @@ from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Callable
 
+from core.exceptions import IncidentNotFoundError
 from core.incident import Incident
 
 
@@ -33,6 +34,14 @@ class SchedulingPolicy(ABC):
     @abstractmethod
     def __len__(self) -> int:
         """Return the number of waiting incidents."""
+
+    @abstractmethod
+    def remove(self, incident_id: int) -> Incident:
+        """Take one incident out of the queue by id (for manual dispatch).
+
+        O(n): the queue is searched. Raises IncidentNotFoundError if no
+        waiting incident has this id.
+        """
 
     def requeue(self, incident: Incident) -> None:
         """Put back an incident that was popped but could not be dispatched.
@@ -66,6 +75,14 @@ class FCFSPolicy(SchedulingPolicy):
         """Go back to the front: the incident has waited longest."""
         self._queue.appendleft(incident)
 
+    def remove(self, incident_id: int) -> Incident:
+        """Take one incident out of the line; the others keep their order."""
+        for incident in self._queue:
+            if incident.id == incident_id:
+                self._queue.remove(incident)
+                return incident
+        raise IncidentNotFoundError(f"incident {incident_id} is not waiting")
+
     def __len__(self) -> int:
         """Return the number of waiting incidents."""
         return len(self._queue)
@@ -92,6 +109,15 @@ class PriorityPolicy(SchedulingPolicy):
     def __len__(self) -> int:
         """Return the number of waiting incidents."""
         return len(self._heap)
+
+    def remove(self, incident_id: int) -> Incident:
+        """Take one incident out: drop it from the list, then rebuild the heap (O(n))."""
+        for index, incident in enumerate(self._heap):
+            if incident.id == incident_id:
+                del self._heap[index]
+                heapq.heapify(self._heap)
+                return incident
+        raise IncidentNotFoundError(f"incident {incident_id} is not waiting")
 
 
 class PriorityAgeingPolicy(SchedulingPolicy):
@@ -135,3 +161,12 @@ class PriorityAgeingPolicy(SchedulingPolicy):
     def __len__(self) -> int:
         """Return the number of waiting incidents."""
         return len(self._heap)
+
+    def remove(self, incident_id: int) -> Incident:
+        """Take one incident out: drop its entry, then rebuild the heap (O(n))."""
+        for index, entry in enumerate(self._heap):
+            if entry[2] == incident_id:
+                del self._heap[index]
+                heapq.heapify(self._heap)
+                return entry[3]
+        raise IncidentNotFoundError(f"incident {incident_id} is not waiting")

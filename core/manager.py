@@ -177,7 +177,21 @@ class DispatchManager:
             if not len(self._policy):
                 return None
             incident = self._policy.pop()
+        return self._dispatch(incident)
 
+    def dispatch_incident(self, incident_id: int) -> Assignment:
+        """Send a unit to one chosen waiting incident (manual dispatch).
+
+        Raises IncidentNotFoundError if it is not waiting. On NoUnitAvailableError
+        or RouteNotFoundError the incident goes back in the queue (for FCFS, to
+        the front of the line).
+        """
+        with self._queue_lock:
+            incident = self._policy.remove(incident_id)
+        return self._dispatch(incident)
+
+    def _dispatch(self, incident: Incident) -> Assignment:
+        """Reserve a unit for an incident already taken out of the queue, then route it."""
         # CRITICAL SECTION: checking that a unit is idle, choosing it and
         # marking it assigned must happen as one step. Otherwise two threads
         # could both see the same idle unit and both take it.
