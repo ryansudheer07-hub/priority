@@ -517,6 +517,18 @@ def test_manual_dispatch_sends_the_chosen_incident_now() -> None:
     assert w.engine.records()[0].arrived_at == 130.0
 
 
+def test_manual_dispatch_shows_in_the_snapshot_at_once() -> None:
+    """Regression: the snapshot kept the old unit states until the next tick."""
+    w = world([])
+    w.engine.tick(TICK)
+    w.engine.report(medical(1, node=4, at=10.0))
+    record = w.engine.dispatch_incident(1)
+    snap = w.engine.snapshot()
+    assert [u.incident_id for u in snap.units if u.unit_id == record.unit_id] == [1]
+    assert snap.dispatched == 1
+    assert snap.tick == 1  # no tick ran: only the view was refreshed
+
+
 def test_manual_dispatch_of_an_unknown_incident_raises() -> None:
     from core.exceptions import IncidentNotFoundError
 

@@ -278,6 +278,7 @@ class SimulationEngine:
         with self._lock:
             assignment = self._manager.dispatch_incident(incident_id)
             record = self._record_assignment(assignment)
+            self._snapshot = self._build_snapshot()  # readers see the busy unit now
         self._tell_recorder("dispatched", record)
         return record
 
