@@ -103,3 +103,14 @@ def test_command_line_rejects_bad_arguments() -> None:
         headless.main(["--strategy", "fastest"])
     with pytest.raises(SystemExit):
         headless.main(["--sim-hours", "-3"])
+
+
+def test_traffic_has_its_own_random_stream() -> None:
+    """Jams must not copy the incident arrivals: the streams must differ."""
+    import numpy as np
+
+    generator_streams = np.random.SeedSequence(5).spawn(2)  # what IncidentGenerator uses
+    traffic_draws = headless.traffic_rng(5).random(4)
+    for stream in generator_streams:
+        assert not np.allclose(traffic_draws, np.random.default_rng(stream).random(4))
+    assert np.allclose(traffic_draws, headless.traffic_rng(5).random(4))  # still repeatable

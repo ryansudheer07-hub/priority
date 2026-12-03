@@ -61,6 +61,15 @@ class RunSummary:
     stats: ResponseStats
 
 
+def traffic_rng(seed: int) -> np.random.Generator:
+    """Return the random stream for traffic jams.
+
+    IncidentGenerator uses children 0 and 1 of the seed; traffic takes child
+    2, so jams never copy the incident arrivals.
+    """
+    return np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(2,)))
+
+
 def run_simulation(
     graph: RoadGraph,
     seed: int,
@@ -78,10 +87,7 @@ def run_simulation(
     if policy not in POLICIES:
         raise ValueError(f"policy must be one of {POLICIES}")
 
-    # Child 2 of the seed: generator uses children 0 and 1, so streams never overlap.
-    traffic = TrafficModel(
-        graph, np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(2,)))
-    )
+    traffic = TrafficModel(graph, traffic_rng(seed))
 
     def router(src: int, dst: int, current_traffic: Any) -> TimedRoute:
         return astar(graph, src, dst, current_traffic)
