@@ -193,6 +193,7 @@ Each tick covers the interval ending at the new `now` (`sim/engine.py`):
    (`Vehicle.change_route_ahead`). After every check the plan is renewed, so a slowdown that
    hits every road (rush hour) costs one search, not one per tick.
 6. Publish a new immutable `EngineSnapshot` with one assignment (for the WebSocket in M7).
+   A manual dispatch also publishes a fresh snapshot, so `GET /units` shows the busy unit at once.
 
 **Locks:** units are changed only inside `DispatchManager.units_locked()`. Route searches and
 recorder calls (database I/O) happen with no lock held. Arrival times have tick resolution.
@@ -200,5 +201,43 @@ recorder calls (database I/O) happen with no lock held. Arrival times have tick 
 **Headless run:** `python scripts/run_headless.py --strategy smart --policy priority_ageing --seed 42`
 simulates 24 hours from midnight on the cached map with the station layout of `sim/fleet.py`
 (the same layout the database seed uses) and prints mean / median / p90 response time. The
-same seed always prints the same numbers. On the real map (seed 42): 110 incidents, smart
+same seed always prints the same numbers. By default the run is stored in the database
+(units from the `unit` table, `RunStore` for incidents, `RunRecorder` for dispatches and unit
+states, `finished_at` set at the end); `--no-db` skips it. Storing does not change the result. On the real map (seed 42): 110 incidents, smart
 mean 221 s (p90 375 s), naive 227 s (p90 386 s); FCFS p90 386 s vs priority 375 s.
+
+## Server (M7)
+
+`server/main.py` `create_app(settings)` builds the FastAPI app; `python -m server.main` serves
+it with uvicorn. The pieces:
+
+| Module | Role |
+|---|---|
+| `server/config.py` | `Settings` from env / `.env`; refuses weak or placeholder secrets, `*` CORS, unsafe log paths |
+| `server/auth.py` | Argon2id login (dummy hash for unknown users), HS256 tokens with `sub`, `role`, `iat`, `exp` |
+| `server/routes/` | one module per area (`auth`, `incidents`, `units`, `kpis`, `sim`); `require(permission)` gives 401/403 |
+| `server/schemas.py` | Pydantic request and response models (`extra="forbid"`, strict types, bounds) |
+| `server/errors.py` | expected errors → 400/403/404/409/422; validation errors never echo the input |
+| `server/runtime.py` | `SimulationRuntime`: owns at most one live run (engine + clock + `RunRecorder`) |
+| `server/ws.py` | `LiveBroadcaster` and `WS /ws/live` |
+| `server/logging_conf.py` | rotating `logs/server.log` plus console; time, level, thread, request ID |
+
+**A request:** `RequestContextMiddleware` (plain ASGI) gives it a request ID (a `ContextVar`,
+returned as `X-Request-ID`), refuses bodies over 16 KB (413) or without `Content-Length`
+(411) before reading them, times it and writes one `request_log` row on a worker thread.
+Unexpected errors are caught here too, so the 500 answer and the logged traceback carry the
+same request ID. CORS allows only the listed origins. slowapi limits login and writes per IP.
+
+**Threads:** endpoints are plain `def`, so each runs on an AnyIO worker thread; many
+dispatchers can report and dispatch at once. The clock runs on its own thread. The engine
+lock serialises a tick against a manual dispatch; inside it the manager's queue and units
+locks keep their order (engine → queue → units). `SimulationRuntime._lock` serialises
+start / pause / resume / stop / rule changes; the clock thread never takes it.
+
+**Live feed:** after each tick the clock thread calls `LiveBroadcaster.publish_snapshot`,
+which encodes the snapshot once and puts it on every viewer's queue with
+`loop.call_soon_threadsafe` (it never waits for a viewer). Each viewer has a bounded
+`deque` (`WS_QUEUE_SIZE`): when full the oldest snapshot is dropped. A viewer that has lost
+more than `WS_MAX_DROPPED` snapshots is closed with code 1013. The first client message must
+be `{"token": "..."}` within 5 s; anything else closes with 1008. Tokens never travel in the
+URL, so they do not end up in access logs.

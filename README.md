@@ -48,12 +48,48 @@ python -m db.migrate        # create / update the tables in DATABASE_URL
 python -m db.seed           # stations, units and the admin user (needs ADMIN_PASSWORD)
 ```
 
-To run a seeded 24-hour simulation without server or database (prints mean, median
-and p90 response time; the same seed always gives the same numbers):
+To run a seeded 24-hour simulation without the server (prints mean, median and p90
+response time; the same seed always gives the same numbers). Every incident, dispatch
+and unit state is stored as one `sim_run`; add `--no-db` to store nothing:
 
 ```bash
 python scripts/run_headless.py --strategy smart --policy priority_ageing --seed 42
+python scripts/run_headless.py --seed 42 --no-db     # no database needed
 ```
+
+## Running the server
+
+After migrating and seeding, with `.env` filled in:
+
+```bash
+python -m server.main       # serves http://127.0.0.1:8000
+```
+
+The server refuses to start if `JWT_SECRET` or `DATABASE_URL` is missing, a placeholder
+or too weak. It loads the map, then waits; an admin starts the live simulation. With
+`ENV=dev` the interactive API docs are at `/docs`. Logs go to the console and to
+`logs/server.log` (rotating).
+
+All routes are under `/api/v1`. Send `Authorization: Bearer <token>` from the login.
+
+| Method and path | Who | What |
+|---|---|---|
+| `GET /health` | anyone | `{"status": "ok"}` |
+| `POST /auth/login` | anyone | `{"username", "password"}` → token (30 min); 5 tries a minute |
+| `POST /incidents` | dispatcher, admin | report `{"type", "severity" 1–5, "lat", "lon"}` (inside the map) |
+| `GET /incidents?status=open&limit=50&offset=0` | dispatcher, admin | waiting incidents, at most 200 a page |
+| `POST /dispatch/{incident_id}` | dispatcher, admin | send the best free unit now |
+| `GET /units` | dispatcher, admin | every unit, its place and job |
+| `GET /kpis` | dispatcher, admin | counts and response times of the run |
+| `PUT /sim/strategy`, `PUT /sim/policy` | admin | `{"strategy": "smart"/"naive"}`, `{"policy": "fcfs"/"priority"/"priority_ageing"}` |
+| `POST /sim/start`, `/pause`, `/resume`, `/stop` | admin | control the live run |
+| `POST /roads/{u-v-key}/close`, `/reopen`, `/jam` | admin | change a road; jam takes `{"factor", "duration_minutes"}` |
+| `WS /ws/live` | dispatcher, admin | first message `{"token": "..."}`, then one JSON snapshot per tick |
+
+Errors: 401 no or bad token, 403 wrong role, 404 unknown incident or road, 409 not
+possible now (no free unit, run not started), 411/413 body size, 422 bad input,
+429 too many requests. Any other error returns only a `request_id` to quote; the
+details are in the server log.
 
 The database tests wipe `TEST_DATABASE_URL`, whose name must end in `_test`. To run
 the other tests without PostgreSQL: `python -m pytest -m "not postgres"`.
@@ -85,4 +121,5 @@ python -m pre_commit run --all-files
 | M4 Dispatch, scheduling, concurrency | ✅ |
 | M5 Database | ✅ |
 | M6 Clock, engine, headless run | ✅ |
-| M7–M8 | ⬜ |
+| M7 REST, WebSocket, security | ✅ |
+| M8 Load and race tests, multi-machine demo | ⬜ |
