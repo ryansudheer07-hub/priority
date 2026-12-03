@@ -10,7 +10,9 @@ threads; no session is ever shared.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import psycopg.errors
 from sqlalchemy import column, func, insert, select, table, update
@@ -22,6 +24,9 @@ from core.incident import Incident, IncidentStatus, IncidentType
 from core.users import Role
 from core.vehicles import UnitType, VehicleStatus
 from db import models
+
+if TYPE_CHECKING:  # only for type hints: db must not need the engine to import
+    from sim.engine import DispatchRecord
 
 MAX_PAGE_SIZE = 200
 
@@ -55,6 +60,16 @@ class UserRecord:
     password_hash: str
     role: Role
     is_active: bool
+
+
+@dataclass(frozen=True)
+class StationRecord:
+    """A stored station."""
+
+    id: int
+    name: str
+    kind: str
+    node_id: int
 
 
 @dataclass(frozen=True)
@@ -251,6 +266,15 @@ class Repository:
                 ).scalar_one()
             )
 
+    def list_stations(self) -> list[StationRecord]:
+        """Return every station, ordered by id."""
+        query = select(models.Station).order_by(models.Station.id)
+        with self._sessions() as session:
+            return [
+                StationRecord(row.id, row.name, row.kind, row.node_id)
+                for row in session.execute(query).scalars()
+            ]
+
     def list_units(self) -> list[UnitRecord]:
         """Return every unit with its type code (a join), ordered by id."""
         query = (
@@ -367,3 +391,59 @@ class RunStore:
     def save_incident(self, incident: Incident) -> None:
         """Store ``incident`` as part of this run."""
         self._repository.save_incident(incident, self._run_id)
+
+
+class RunRecorder:
+    """Writes each step of the engine's dispatches to the database.
+
+    Plugs into SimulationEngine as its recorder. Called by the clock thread and
+    by request threads (manual dispatch), so the incident -> dispatch id table
+    is protected by a lock. The lock is never held during database calls.
+    """
+
+    def __init__(self, repository: Repository) -> None:
+        """Write through ``repository``."""
+        self._repository = repository
+        self._dispatch_ids: dict[int, int] = {}  # incident id -> dispatch row id
+        self._lock = threading.Lock()
+
+    def dispatched(self, record: DispatchRecord) -> None:
+        """Store the dispatch; the trigger marks the unit and incident busy."""
+        dispatch_id = self._repository.record_dispatch(
+            record.incident_id, record.unit_id, record.assigned_at, record.planned_drive_s
+        )
+        with self._lock:
+            self._dispatch_ids[record.incident_id] = dispatch_id
+
+    def arrived(self, record: DispatchRecord) -> None:
+        """Store the arrival time; the unit is now on scene."""
+        if record.arrived_at is None:
+            raise ValueError(f"incident {record.incident_id} has no arrival time")
+        self._repository.mark_arrived(self._dispatch_id(record), record.arrived_at)
+        self._repository.set_unit_status(
+            record.unit_id, VehicleStatus.ON_SCENE, record.incident_node
+        )
+
+    def completed(self, record: DispatchRecord) -> None:
+        """Store the completion time; the incident is resolved, the unit returning."""
+        if record.completed_at is None:
+            raise ValueError(f"incident {record.incident_id} has no completion time")
+        self._repository.mark_completed(self._dispatch_id(record), record.completed_at)
+        self._repository.set_incident_status(record.incident_id, IncidentStatus.RESOLVED)
+        self._repository.set_unit_status(
+            record.unit_id, VehicleStatus.RETURNING, record.incident_node
+        )
+        with self._lock:
+            del self._dispatch_ids[record.incident_id]
+
+    def returned_home(self, unit_id: int, node_id: int) -> None:
+        """Store that the unit is idle at its station again."""
+        self._repository.set_unit_status(unit_id, VehicleStatus.IDLE, node_id)
+
+    def _dispatch_id(self, record: DispatchRecord) -> int:
+        """Return the dispatch row id of a recorded dispatch."""
+        with self._lock:
+            dispatch_id = self._dispatch_ids.get(record.incident_id)
+        if dispatch_id is None:
+            raise ValueError(f"incident {record.incident_id} has no recorded dispatch")
+        return dispatch_id

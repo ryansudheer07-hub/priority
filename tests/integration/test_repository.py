@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -255,3 +256,60 @@ def test_saved_incident_keeps_its_status(repo: Repository) -> None:
     incident.status = IncidentStatus.RESOLVED
     repo.save_incident(incident, run)
     assert repo.open_incidents(limit=10, offset=0) == []
+
+
+# ------------------------------------------------------------ stations and run recorder (M7)
+
+
+def test_list_stations(repo: Repository) -> None:
+    from db.repository import StationRecord
+
+    station, _ = station_and_unit(repo)
+    assert repo.list_stations() == [StationRecord(station, "Hospital A", "HOSPITAL", 1)]
+
+
+def test_run_recorder_writes_every_step_of_a_dispatch(repo: Repository) -> None:
+    from db.repository import RunRecorder
+    from sim.engine import DispatchRecord
+
+    _, unit = station_and_unit(repo)
+    run = repo.create_run(seed=1, strategy="SMART", policy="FCFS", sim_hours=1.0)
+    case = make_incident(repo, node_id=11, reported_at=60.0)
+    repo.save_incident(case, run)
+    record = DispatchRecord(
+        incident_id=case.id,
+        incident_type=case.type,
+        severity=case.severity,
+        unit_id=unit,
+        incident_node=11,
+        reported_at=60.0,
+        assigned_at=75.0,
+        planned_drive_s=100.0,
+    )
+    recorder = RunRecorder(repo)
+
+    recorder.dispatched(record)  # the trigger marks unit and incident busy
+    assert repo.list_units()[0].status is VehicleStatus.EN_ROUTE
+    assert repo.open_incidents(10, 0)[0].status is IncidentStatus.DISPATCHED
+
+    recorder.arrived(replace(record, arrived_at=175.0))
+    (unit_row,) = repo.list_units()
+    assert (unit_row.status, unit_row.current_node) == (VehicleStatus.ON_SCENE, 11)
+    assert repo.response_times(run) == [115.0]
+
+    recorder.completed(replace(record, arrived_at=175.0, completed_at=900.0))
+    assert repo.list_units()[0].status is VehicleStatus.RETURNING
+    assert repo.open_incidents(10, 0) == []  # resolved
+
+    recorder.returned_home(unit, node_id=1)
+    (unit_row,) = repo.list_units()
+    assert (unit_row.status, unit_row.current_node) == (VehicleStatus.IDLE, 1)
+
+
+def test_run_recorder_refuses_an_unknown_dispatch(repo: Repository) -> None:
+    from db.repository import RunRecorder
+    from sim.engine import DispatchRecord
+
+    record = DispatchRecord(1, IncidentType.FIRE, 3, 1, 1, 0.0, 0.0, 1.0, arrived_at=5.0)
+    with pytest.raises(ValueError, match="incident 1"):
+        RunRecorder(repo).arrived(record)
