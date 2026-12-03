@@ -42,6 +42,16 @@ from sim.traffic import SECONDS_PER_HOUR, TrafficModel, traffic_rng
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class Services:
+    """Everything a request handler needs, kept on ``app.state.services``."""
+
+    settings: Settings
+    repository: Repository
+    runtime: SimulationRuntime
+    broadcaster: LiveBroadcaster
+
+
 class SimulationStateError(DispatchError):
     """The request does not fit the simulation's state (e.g. pause while stopped)."""
 
