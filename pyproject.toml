@@ -49,6 +49,14 @@ plugins = ["pydantic.mypy"]
 module = ["osmnx.*", "networkx.*", "slowapi.*"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+# slowapi -> limits -> Deprecated. Deprecated >= 3.0 requires Python 3.12 and uses
+# 3.12-only syntax, which mypy (checking for 3.11) cannot read. On Python 3.11 pip
+# installs an older Deprecated, so this only affects reading it, not running it.
+# It is third-party code we do not type-check anyway.
+module = ["deprecated", "deprecated.*"]
+follow_imports = "skip"
+
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
 testpaths = ["tests"]
