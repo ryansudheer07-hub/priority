@@ -82,6 +82,17 @@ def test_report_prints_mean_median_and_p90() -> None:
         assert word in text
 
 
+def test_run_without_a_database_has_no_run_id() -> None:
+    assert run(sim_hours=0.5).run_id is None
+
+
+def test_report_names_the_stored_run() -> None:
+    import dataclasses
+
+    summary = dataclasses.replace(run(sim_hours=0.5), run_id=17)
+    assert "stored as run 17" in headless.format_summary(summary)
+
+
 def test_report_without_arrivals_says_so() -> None:
     summary = run(sim_hours=0.01)
     assert "no incident was reached" in headless.format_summary(summary)
@@ -93,9 +104,60 @@ def test_command_line_uses_the_cached_map(
     import sim.loader
 
     monkeypatch.setattr(sim.loader, "load_road_graph", lambda: random_city().to_road_graph())
-    assert headless.main(["--seed", "7", "--sim-hours", "1", "--strategy", "naive"]) == 0
+    assert headless.main(["--seed", "7", "--sim-hours", "1", "--strategy", "naive", "--no-db"]) == 0
     out = capsys.readouterr().out
     assert "seed 7" in out and "naive" in out
+
+
+def test_command_line_without_a_database_says_so(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sim.loader
+
+    monkeypatch.setattr(sim.loader, "load_road_graph", lambda: random_city().to_road_graph())
+    assert headless.main(["--sim-hours", "1", "--no-db"]) == 0
+    out = capsys.readouterr().out
+    assert "not stored" in out
+
+
+def test_command_line_stores_the_run_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sim.loader
+
+    monkeypatch.setattr(sim.loader, "load_road_graph", lambda: random_city().to_road_graph())
+    opened: list[object] = []
+    sentinel = object()
+
+    def fake_open() -> object:
+        opened.append(sentinel)
+        return sentinel
+
+    seen: dict[str, object] = {}
+    real_run = headless.run_simulation
+    summary = real_run(random_city().to_road_graph(), 42, "smart", "priority", 0.01)
+
+    def fake_run(graph: object, *args: object, repository: object = None, **kw: object) -> object:
+        seen["repository"] = repository
+        return summary
+
+    monkeypatch.setattr(headless, "open_repository", fake_open)
+    monkeypatch.setattr(headless, "run_simulation", fake_run)
+    assert headless.main(["--sim-hours", "1"]) == 0
+    assert seen["repository"] is sentinel and opened == [sentinel]
+
+
+def test_command_line_needs_a_database_url_unless_no_db(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import db.session
+
+    monkeypatch.setattr(
+        db.session.DatabaseSettings,
+        "model_config",
+        {**db.session.DatabaseSettings.model_config, "env_file": None},
+    )
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(SystemExit, match="DATABASE_URL"):
+        headless.open_repository()
 
 
 def test_command_line_rejects_bad_arguments() -> None:
