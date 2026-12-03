@@ -2,7 +2,7 @@
 
 Example (24 simulated hours, the default):
 
-    python scripts/run_headless.py --strategy smart --policy ageing --seed 42
+    python scripts/run_headless.py --strategy smart --policy priority_ageing --seed 42
 
 Uses the cached Kengeri map (data/cache/graph.graphml). No database is used.
 The same seed and settings always print exactly the same numbers, so two
@@ -39,7 +39,7 @@ from sim.routing import astar  # noqa: E402
 from sim.traffic import SECONDS_PER_HOUR, TrafficModel  # noqa: E402
 
 STRATEGIES = ("naive", "smart")
-POLICIES = ("fcfs", "priority", "ageing")
+POLICIES = ("fcfs", "priority", "priority_ageing")
 DEFAULT_TICK_S = 5.0
 # Ageing: a waiting incident gains one severity point per 10 minutes.
 DEFAULT_AGEING_RATE = 1.0 / 600.0
@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     """Parse arguments, run, and print the statistics."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--strategy", choices=STRATEGIES, default="smart")
-    parser.add_argument("--policy", choices=POLICIES, default="ageing")
+    parser.add_argument("--policy", choices=POLICIES, default="priority_ageing")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--sim-hours", type=_positive_hours, default=24.0)
     args = parser.parse_args(argv)

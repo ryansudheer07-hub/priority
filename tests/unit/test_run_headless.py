@@ -56,7 +56,7 @@ def test_run_reports_dispatches_and_reaches_incidents() -> None:
 
 
 @pytest.mark.parametrize("strategy", ["naive", "smart"])
-@pytest.mark.parametrize("policy", ["fcfs", "priority", "ageing"])
+@pytest.mark.parametrize("policy", ["fcfs", "priority", "priority_ageing"])
 def test_every_strategy_and_policy_runs(strategy: str, policy: str) -> None:
     summary = run(strategy=strategy, policy=policy, sim_hours=2.0)
     assert summary.strategy == strategy

@@ -30,14 +30,14 @@ class CountingTick:
 
 
 def fast_clock(tick: CountingTick, **changes: float) -> SimulationClock:
-    settings = {"tick_s": 1.0, "speed": 1000.0}  # one tick per real millisecond
+    settings = {"sim_seconds_per_tick": 1.0, "real_tick_s": 0.001}  # one tick per real ms
     settings.update(changes)
     return SimulationClock(tick, **settings)
 
 
 def test_clock_ticks_on_its_own_thread_with_the_tick_length() -> None:
     tick = CountingTick()
-    clock = fast_clock(tick, tick_s=2.5)
+    clock = fast_clock(tick, sim_seconds_per_tick=2.5)
     clock.start()
     try:
         assert tick.reached.wait(WAIT_S)
@@ -74,7 +74,7 @@ def test_pause_stops_ticks_and_resume_restarts_them() -> None:
 def test_stop_returns_quickly_even_with_a_long_tick_interval() -> None:
     tick = CountingTick()
     tick.target = 1
-    clock = SimulationClock(tick, tick_s=1.0, speed=0.01)  # 100 real seconds per tick
+    clock = SimulationClock(tick, real_tick_s=100.0)
     clock.start()
     assert tick.reached.wait(WAIT_S)
     started = time.monotonic()
@@ -123,26 +123,32 @@ def test_stopping_a_clock_that_never_started_is_harmless() -> None:
 
 
 @pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
-def test_tick_length_and_speed_must_be_positive(bad: float) -> None:
-    with pytest.raises(ValueError, match="tick_s"):
-        SimulationClock(CountingTick(), tick_s=bad)
-    with pytest.raises(ValueError, match="speed"):
-        SimulationClock(CountingTick(), speed=bad)
-    with pytest.raises(ValueError, match="speed"):
-        fast_clock(CountingTick()).set_speed(bad)
+def test_tick_lengths_must_be_positive(bad: float) -> None:
+    with pytest.raises(ValueError, match="sim_seconds_per_tick"):
+        SimulationClock(CountingTick(), sim_seconds_per_tick=bad)
+    with pytest.raises(ValueError, match="real_tick_s"):
+        SimulationClock(CountingTick(), real_tick_s=bad)
+    with pytest.raises(ValueError, match="real_tick_s"):
+        fast_clock(CountingTick()).set_real_tick(bad)
 
 
-def test_speed_can_change_while_running() -> None:
+def test_defaults_follow_the_spec() -> None:
+    clock = SimulationClock(CountingTick())
+    assert clock.sim_seconds_per_tick == 15.0
+    assert clock.real_tick_s == 1.0
+
+
+def test_tick_interval_can_change_while_running() -> None:
     tick = CountingTick()
     tick.target = 1
-    clock = SimulationClock(tick, tick_s=1.0, speed=0.01)
+    clock = SimulationClock(tick, real_tick_s=100.0)
     clock.start()
     try:
         assert tick.reached.wait(WAIT_S)  # first tick is immediate, then 100 s wait
         tick.reached.clear()
         tick.target = 4
-        clock.set_speed(1000.0)  # wakes the waiting thread
-        assert clock.speed == 1000.0
+        clock.set_real_tick(0.001)  # wakes the waiting thread
+        assert clock.real_tick_s == 0.001
         assert tick.reached.wait(WAIT_S)
     finally:
         clock.stop()

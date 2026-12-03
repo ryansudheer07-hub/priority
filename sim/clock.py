@@ -1,14 +1,14 @@
 """SimulationClock: a background thread that moves simulated time forward.
 
-Every tick it calls ``tick(tick_s)`` (in practice ``SimulationEngine.tick``) and
-then waits so that ``speed`` simulated seconds pass per real second. For
-example tick_s=5 and speed=60 means one tick every 5/60 of a real second.
+Every ``real_tick_s`` real seconds it calls ``tick(sim_seconds_per_tick)`` (in
+practice ``SimulationEngine.tick``). The defaults, one tick of 15 simulated
+seconds per real second, run the simulation 15 times faster than real time.
 
 Threading tools used (operating systems):
 
 * ``threading.Event`` objects instead of busy loops: ``_resumed`` is cleared
   to pause, ``_stop_requested`` asks the thread to finish, ``_wake`` ends a
-  wait early (on stop or a speed change).
+  wait early (on stop or a new tick interval).
 * Health: if a tick raises, the thread logs the full error, keeps it in
   ``error`` and stops. A crashed clock is visible (``is_running`` is False and
   ``error`` is set) instead of silently freezing the simulation.
@@ -40,19 +40,19 @@ class SimulationClock:
     def __init__(
         self,
         tick: Callable[[float], object],
-        tick_s: float = 5.0,
-        speed: float = 60.0,
+        sim_seconds_per_tick: float = 15.0,
+        real_tick_s: float = 1.0,
     ) -> None:
         """Prepare a stopped clock.
 
-        ``tick_s`` is simulated seconds per tick; ``speed`` is simulated
-        seconds per real second.
+        Each tick advances simulated time by ``sim_seconds_per_tick`` and ticks
+        start ``real_tick_s`` real seconds apart.
         """
-        _check_positive("tick_s", tick_s)
-        _check_positive("speed", speed)
+        _check_positive("sim_seconds_per_tick", sim_seconds_per_tick)
+        _check_positive("real_tick_s", real_tick_s)
         self._tick = tick
-        self.tick_s = tick_s
-        self._speed = speed
+        self.sim_seconds_per_tick = sim_seconds_per_tick
+        self._real_tick_s = real_tick_s
         self._ticks = 0
         self._error: BaseException | None = None
         self._thread: threading.Thread | None = None
@@ -64,9 +64,9 @@ class SimulationClock:
     # ---------------------------------------------------------------- state
 
     @property
-    def speed(self) -> float:
-        """Simulated seconds per real second."""
-        return self._speed
+    def real_tick_s(self) -> float:
+        """Real seconds between the starts of two ticks."""
+        return self._real_tick_s
 
     @property
     def ticks(self) -> int:
@@ -106,10 +106,10 @@ class SimulationClock:
         """Continue ticking after ``pause``."""
         self._resumed.set()
 
-    def set_speed(self, speed: float) -> None:
-        """Change simulated seconds per real second; takes effect at once."""
-        _check_positive("speed", speed)
-        self._speed = speed
+    def set_real_tick(self, real_tick_s: float) -> None:
+        """Change the real time between ticks; takes effect at once."""
+        _check_positive("real_tick_s", real_tick_s)
+        self._real_tick_s = real_tick_s
         self._wake.set()
 
     def stop(self, timeout_s: float = 5.0) -> None:
@@ -132,7 +132,7 @@ class SimulationClock:
                 if not self._resumed.wait(timeout=_PAUSE_POLL_S):
                     continue  # paused: check again whether we should stop
                 started = time.monotonic()
-                self._tick(self.tick_s)
+                self._tick(self.sim_seconds_per_tick)
                 self._ticks += 1
                 self._wait_for_next_tick(started)
         except Exception as error:
@@ -140,10 +140,10 @@ class SimulationClock:
             logger.exception("simulation clock stopped because a tick failed")
 
     def _wait_for_next_tick(self, started: float) -> None:
-        """Sleep until the next tick is due, waking early on stop or speed change."""
+        """Sleep until the next tick is due, waking early on stop or a new interval."""
         while not self._stop_requested.is_set():
-            # Recomputed each time, so a new speed counts immediately.
-            remaining = started + self.tick_s / self._speed - time.monotonic()
+            # Recomputed each time, so a new interval counts immediately.
+            remaining = started + self._real_tick_s - time.monotonic()
             if remaining <= 0.0:
                 return
             self._wake.wait(remaining)

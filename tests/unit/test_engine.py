@@ -470,7 +470,7 @@ def test_clock_thread_drives_the_engine() -> None:
         if w.engine.tick(dt_s).arrived:
             done.set()
 
-    clock = SimulationClock(tick, tick_s=TICK, speed=100_000.0)
+    clock = SimulationClock(tick, sim_seconds_per_tick=TICK, real_tick_s=0.0001)
     clock.start()
     try:
         assert done.wait(5.0)

@@ -173,8 +173,9 @@ Anything else raises `InvalidStateTransitionError` and leaves the unit unchanged
 ## Simulation clock and engine (M6)
 
 `sim/clock.py` runs a background thread that calls `SimulationEngine.tick(tick_s)` and then
-waits so that `speed` simulated seconds pass per real second. It uses `threading.Event`
-objects for pause / resume / stop and to wake early on a speed change. If a tick raises, the
+repeats every `real_tick_s` real seconds (defaults: 15 simulated seconds per tick, one tick
+per real second). It uses `threading.Event` objects for pause / resume / stop and to wake
+early when the interval changes. If a tick raises, the
 clock logs the error, keeps it in `clock.error` and stops, so a crash is visible.
 
 Each tick covers the interval ending at the new `now` (`sim/engine.py`):
@@ -196,7 +197,7 @@ Each tick covers the interval ending at the new `now` (`sim/engine.py`):
 **Locks:** units are changed only inside `DispatchManager.units_locked()`. Route searches and
 recorder calls (database I/O) happen with no lock held. Arrival times have tick resolution.
 
-**Headless run:** `python scripts/run_headless.py --strategy smart --policy ageing --seed 42`
+**Headless run:** `python scripts/run_headless.py --strategy smart --policy priority_ageing --seed 42`
 simulates 24 hours from midnight on the cached map with the station layout of `sim/fleet.py`
 (the same layout the database seed uses) and prints mean / median / p90 response time. The
 same seed always prints the same numbers. On the real map (seed 42): 110 incidents, smart
