@@ -10,6 +10,7 @@ exactly the same fleet.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from core.incident import StationKind
@@ -94,3 +95,19 @@ def build_fleet(stations: list[PlacedStation]) -> tuple[list[Vehicle], dict[int,
         for _ in range(station.spec.count):
             units.append(unit_class(len(units) + 1, station.node_id, station_id))
     return units, station_nodes
+
+
+def fleet_from_records(
+    records: Iterable[tuple[int, UnitType, int]], station_nodes: Mapping[int, int]
+) -> list[Vehicle]:
+    """Create idle units from stored rows (unit id, unit type, station id).
+
+    Each unit starts at its station's junction. Used when the units come from
+    the database, so the simulation uses the database ids.
+    """
+    units: list[Vehicle] = []
+    for unit_id, unit_type, station_id in records:
+        if station_id not in station_nodes:
+            raise ValueError(f"unit {unit_id} belongs to unknown station {station_id}")
+        units.append(_UNIT_CLASSES[unit_type](unit_id, station_nodes[station_id], station_id))
+    return units

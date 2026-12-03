@@ -46,6 +46,15 @@ def check_peak_hours(peak_hours: tuple[tuple[float, float], ...]) -> None:
             raise ValueError(f"rush hour ({start}, {end}) must have 0 <= start < end <= 24")
 
 
+def traffic_rng(seed: int) -> np.random.Generator:
+    """Return the seeded random stream for traffic jams.
+
+    IncidentGenerator uses children 0 and 1 of the seed; traffic takes child
+    2, so jams never copy the incident arrivals.
+    """
+    return np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(2,)))
+
+
 def _check_range(name: str, low: float, high: float, minimum: float) -> None:
     """Raise ValueError unless minimum <= low <= high and both are finite."""
     if not (math.isfinite(high) and minimum <= low <= high):

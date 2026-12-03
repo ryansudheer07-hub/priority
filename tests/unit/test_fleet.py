@@ -72,3 +72,21 @@ def test_layout_kinds_match_their_units() -> None:
 def test_tiny_map_may_put_stations_on_the_same_junction() -> None:
     placed = place_stations(diamond().to_road_graph())
     assert len(placed) == 5
+
+
+def test_fleet_from_records_uses_the_given_ids_and_station_junctions() -> None:
+    from sim.fleet import fleet_from_records
+
+    records = [(11, UnitType.FIRE_ENGINE, 2), (12, UnitType.AMBULANCE, 1)]
+    units = fleet_from_records(records, {1: 100, 2: 200})
+    assert [(type(u), u.unit_id, u.home_station_id, u.current_node) for u in units] == [
+        (FireEngine, 11, 2, 200),
+        (Ambulance, 12, 1, 100),
+    ]
+
+
+def test_fleet_from_records_refuses_an_unknown_station() -> None:
+    from sim.fleet import fleet_from_records
+
+    with pytest.raises(ValueError, match="station 9"):
+        fleet_from_records([(1, UnitType.POLICE_CAR, 9)], {1: 100})

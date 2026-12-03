@@ -21,9 +21,7 @@ from typing import Any
 # Let "python scripts/run_headless.py" find the project packages.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import numpy as np  # noqa: E402 - must come after the sys.path line above
-
-from core.manager import DispatchManager  # noqa: E402
+from core.manager import DispatchManager  # noqa: E402 - imports must follow the sys.path line
 from core.scheduling import (  # noqa: E402
     FCFSPolicy,
     PriorityAgeingPolicy,
@@ -36,7 +34,7 @@ from sim.fleet import build_fleet, place_stations  # noqa: E402
 from sim.generator import IncidentGenerator  # noqa: E402
 from sim.road_graph import RoadGraph  # noqa: E402
 from sim.routing import astar  # noqa: E402
-from sim.traffic import SECONDS_PER_HOUR, TrafficModel  # noqa: E402
+from sim.traffic import SECONDS_PER_HOUR, TrafficModel, traffic_rng  # noqa: E402
 
 STRATEGIES = ("naive", "smart")
 POLICIES = ("fcfs", "priority", "priority_ageing")
@@ -59,15 +57,6 @@ class RunSummary:
     reroutes: int
     response_times: tuple[float, ...]
     stats: ResponseStats
-
-
-def traffic_rng(seed: int) -> np.random.Generator:
-    """Return the random stream for traffic jams.
-
-    IncidentGenerator uses children 0 and 1 of the seed; traffic takes child
-    2, so jams never copy the incident arrivals.
-    """
-    return np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(2,)))
 
 
 def run_simulation(

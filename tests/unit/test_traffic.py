@@ -284,3 +284,14 @@ def test_random_jams_on_a_map_without_roads_do_nothing() -> None:
     traffic = TrafficModel(graph, np.random.default_rng(1), TrafficConfig(jams_per_hour=1000.0))
     traffic.update(DAY)
     assert traffic.now_s == DAY
+
+
+def test_traffic_rng_is_seeded_and_separate_from_the_generator_streams() -> None:
+    import numpy as np
+
+    from sim.traffic import traffic_rng
+
+    draws = traffic_rng(5).random(4)
+    assert np.allclose(draws, traffic_rng(5).random(4))
+    for stream in np.random.SeedSequence(5).spawn(2):  # what IncidentGenerator uses
+        assert not np.allclose(draws, np.random.default_rng(stream).random(4))
