@@ -14,6 +14,13 @@ GOOD_URL = "postgresql+psycopg://app:pw@127.0.0.1:5432/dispatch"  # pragma: allo
 PLACEHOLDER_URL = "postgresql+psycopg://app:CHANGE_ME@h/db"  # pragma: allowlist secret
 
 
+@pytest.fixture(autouse=True)
+def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide real environment variables (CI sets ENV=test) so the defaults are what we test."""
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name.upper(), raising=False)
+
+
 def settings(**changes: Any) -> Settings:
     """Settings from the given values only (the real .env is ignored)."""
     values: dict[str, Any] = {"jwt_secret": GOOD_SECRET, "database_url": GOOD_URL}
