@@ -241,3 +241,15 @@ which encodes the snapshot once and puts it on every viewer's queue with
 more than `WS_MAX_DROPPED` snapshots is closed with code 1013. The first client message must
 be `{"token": "..."}` within 5 s; anything else closes with 1008. Tokens never travel in the
 URL, so they do not end up in access logs.
+
+## Demo scripts (M8)
+
+- `scripts/race_test.py` builds a `DispatchManager` with `use_locks=True` and `False`, puts a
+  short sleep in `critical_section_hook` (between choosing an idle unit and assigning it) and
+  releases many threads through a `threading.Barrier`. It counts assigned, queued,
+  double-booked and lost incidents; the exit code fails if the locked run is ever unsafe.
+- `scripts/load_test.py` runs N client threads, each with its own keep-alive `http.client`
+  connection and a seeded random mix of requests. A `Stats` object (one lock) counts answers
+  per sampling window and in total; a sampler thread writes one CSV row per window with
+  psutil readings of this machine and, optionally, the server process. The CSV always goes to
+  `logs/`, named by the start time, never by user input.

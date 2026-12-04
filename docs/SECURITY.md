@@ -21,7 +21,7 @@ Status: ⬜ planned · 🟡 partial · ✅ done (with test / tool that proves it
 | 14 | Pinned dependencies, no known CVEs | exact `==` pins; `pip-audit` in CI | M0 | ✅ |
 | 15 | Static analysis clean | `bandit -ll` in CI | M0 | ✅ |
 | 16 | Safe file paths | map cache has a fixed name inside `data/` (`sim/loader.py`, tested); `LOG_FILE` must be a plain file name and always lands inside `logs/` (`test_log_file_must_be_a_plain_name_inside_logs`, `test_log_path_is_inside_the_logs_folder`) | M2/M7 | ✅ |
-| 17 | Least exposure | binds `127.0.0.1` unless `HOST` is set, with a warning in the log when it is; `/health` returns only its status; request logs hold method, path, status, time, IP and request ID only, never bodies or tokens (`test_safe_defaults`, `test_health_is_public_and_says_only_ok`, `test_every_request_is_logged_without_secrets`); README LAN warning still to come | M7/M8 | 🟡 |
+| 17 | Least exposure | binds `127.0.0.1` unless `HOST` is set, with a warning in the log when it is; `/health` returns only its status; request logs hold method, path, status, time, IP and request ID only, never bodies or tokens (`test_safe_defaults`, `test_health_is_public_and_says_only_ok`, `test_every_request_is_logged_without_secrets`); README LAN guide: trusted network only, firewall rule for the private profile only, PostgreSQL stays on `127.0.0.1`, HTTPS for anything beyond the lab; `load_test.py` warns before sending a password over plain HTTP to another machine (`test_plain_http_to_another_machine_gets_a_warning`) | M7/M8 | ✅ |
 
 ## Database
 
